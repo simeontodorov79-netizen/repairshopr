@@ -84,7 +84,22 @@ def check_status():
 
         ticket = tickets[0]
 
-        ticket_status = ticket.get("status", "in progress")
+        raw_status = ticket.get("status", "").lower()
+
+if "resolved" in raw_status or "complete" in raw_status:
+    safe_status = "ready for pickup"
+
+elif "in progress" in raw_status or "working" in raw_status:
+    safe_status = "currently being worked on"
+
+elif "waiting" in raw_status or "parts" in raw_status:
+    safe_status = "waiting on parts"
+
+elif "diagnostic" in raw_status:
+    safe_status = "currently being diagnosed"
+
+else:
+    safe_status = "in progress"
         ticket_subject = ticket.get("subject", "your device")
 
         return jsonify({
