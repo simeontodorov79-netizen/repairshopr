@@ -39,6 +39,8 @@ def customer_friendly_status(raw_status):
         return "waiting on parts"
     if "diagnostic" in status or "diagnosis" in status:
         return "currently being diagnosed"
+    if "adr" in status:
+        return "in advanced diagnostics"
     if "in progress" in status or "working" in status:
         return "currently being worked on"
 
@@ -70,16 +72,28 @@ def add_ticket_comment(ticket_id, phone, customer_message):
 
 
 def update_ticket_status(ticket_id):
-    res = requests.put(
-        f"{BASE_URL}/tickets/{ticket_id}",
-        params={"api_key": API_KEY},
-        data={
-            "ticket[status]": TARGET_STATUS
-        },
-        timeout=10
-    )
+    payloads = [
+        {"status": TARGET_STATUS},
+        {"ticket": {"status": TARGET_STATUS}},
+        {"ticket[status]": TARGET_STATUS},
+    ]
 
-    return res.status_code in [200, 201], res.text
+    last_response = ""
+
+    for payload in payloads:
+        res = requests.put(
+            f"{BASE_URL}/tickets/{ticket_id}",
+            params={"api_key": API_KEY},
+            json=payload,
+            timeout=10
+        )
+
+        if res.status_code in [200, 201]:
+            return True, res.text
+
+        last_response = f"Status {res.status_code}: {res.text}"
+
+    return False, last_response
 
 
 @app.route("/check-status", methods=["POST"])
@@ -160,11 +174,11 @@ def check_status():
 
         status_ok, status_response = update_ticket_status(ticket_id)
 
-        if not comment_ok:
-            print("Comment failed:", comment_response)
-
-        if not status_ok:
-            print("Status update failed:", status_response)
+        print("Ticket ID:", ticket_id)
+        print("Comment OK:", comment_ok)
+        print("Comment response:", comment_response)
+        print("Status OK:", status_ok)
+        print("Status response:", status_response)
 
         if comment_ok and status_ok:
             return jsonify({
