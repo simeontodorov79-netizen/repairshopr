@@ -28,6 +28,14 @@ def clean_phone(phone):
     return "".join(filter(str.isdigit, phone or ""))
 
 
+def to_bool(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ["true", "yes", "1", "callback", "follow up", "follow-up"]
+    return False
+
+
 def customer_friendly_status(raw_status):
     status = (raw_status or "").lower()
 
@@ -47,14 +55,20 @@ def customer_friendly_status(raw_status):
     return raw_status or "in progress"
 
 
-def add_ticket_comment(ticket_id, phone, customer_message):
+def add_ticket_comment(ticket_id, phone, customer_message, callback_requested):
+    if callback_requested:
+        action_line = "Customer requested technician follow-up. Ticket was marked as Customer Reply."
+    else:
+        action_line = "Customer requested status only. AI provided status. No callback requested. Ticket status was not changed."
+
     comment_body = (
         "AI CALL NOTE:\n"
         "Customer called asking about repair status.\n"
         f"Verified by phone number: {phone}\n"
         f"Customer message: {customer_message or 'Status request only'}\n"
+        f"Callback requested: {'YES' if callback_requested else 'NO'}\n"
         f"Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-        "AI provided a basic customer-facing status and marked ticket as CUSTOMER REPLY for technician review."
+        f"{action_line}"
     )
 
     res = requests.post(
@@ -103,6 +117,7 @@ def check_status():
 
         phone = clean_phone(data.get("phone", ""))
         customer_message = data.get("message", "")
+        callback_requested = to_bool(data.get("callback_requested", False))
 
         if not phone:
             return jsonify({
@@ -169,34 +184,36 @@ def check_status():
         comment_ok, comment_response = add_ticket_comment(
             ticket_id,
             phone,
-            customer_message
+            customer_message,
+            callback_requested
         )
 
-        status_ok, status_response = update_ticket_status(ticket_id)
+        status_ok = False
+        status_response = "Status not changed because callback was not requested."
+
+        if callback_requested:
+            status_ok, status_response = update_ticket_status(ticket_id)
 
         print("Ticket ID:", ticket_id)
+        print("Callback requested:", callback_requested)
         print("Comment OK:", comment_ok)
         print("Comment response:", comment_response)
         print("Status OK:", status_ok)
         print("Status response:", status_response)
 
-        if comment_ok and status_ok:
-            return jsonify({
-                "status": f"I found the ticket for {subject}. The current status is {safe_status}. I also added a note and marked the ticket for technician review."
-            })
+        if callback_requested:
+            if comment_ok and status_ok:
+                return jsonify({
+                    "status": f"I found the ticket for {subject}. The current status is {safe_status}. I added a note and marked the ticket for technician follow-up."
+                })
 
-        if comment_ok and not status_ok:
-            return jsonify({
-                "status": f"I found the ticket for {subject}. The current status is {safe_status}. I added a note, but could not mark the ticket for technician review."
-            })
-
-        if not comment_ok and status_ok:
-            return jsonify({
-                "status": f"I found the ticket for {subject}. The current status is {safe_status}. I marked the ticket for technician review, but could not add a note."
-            })
+            if comment_ok and not status_ok:
+                return jsonify({
+                    "status": f"I found the ticket for {subject}. The current status is {safe_status}. I added a note, but could not mark the ticket for technician follow-up."
+                })
 
         return jsonify({
-            "status": f"I found the ticket for {subject}. The current status is {safe_status}. I could not add a note or mark it for technician review, but a team member can still follow up."
+            "status": f"I found the ticket for {subject}. The current status is {safe_status}. I added a note that you called for an update. No callback was requested."
         })
 
     except Exception as e:
