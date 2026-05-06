@@ -2,15 +2,20 @@ from flask import Flask, request, jsonify
 import requests
 import os
 import traceback
+from datetime import datetime
 
 app = Flask(__name__)
 
 API_KEY = os.getenv("RS_API_KEY")
 BASE_URL = "https://cdbg.repairshopr.com/api/v1"
 
+TARGET_STATUS = "CUSTOMER REPLY"
+
+
 @app.route("/", methods=["GET"])
 def home():
     return "CDBG RepairShopr backend is running"
+
 
 @app.route("/check-status", methods=["GET"])
 def check_status_get():
@@ -18,19 +23,80 @@ def check_status_get():
         "status": "This endpoint is working. Please use POST with a phone number."
     })
 
+
+def clean_phone(phone):
+    return "".join(filter(str.isdigit, phone or ""))
+
+
+def customer_friendly_status(raw_status):
+    status = (raw_status or "").lower()
+
+    if "customer reply" in status:
+        return "marked for technician follow-up"
+    if "resolved" in status or "complete" in status:
+        return "ready for pickup or completed"
+    if "waiting" in status and "part" in status:
+        return "waiting on parts"
+    if "diagnostic" in status or "diagnosis" in status:
+        return "currently being diagnosed"
+    if "in progress" in status or "working" in status:
+        return "currently being worked on"
+
+    return raw_status or "in progress"
+
+
+def add_ticket_comment(ticket_id, phone, customer_message):
+    comment_body = (
+        "AI CALL NOTE:\n"
+        f"Customer called asking about repair status.\n"
+        f"Verified by phone number: {phone}\n"
+        f"Customer message: {customer_message or 'Status request only'}\n"
+        f"Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+        "AI provided a basic customer-facing status and marked ticket as CUSTOMER REPLY for technician review."
+    )
+
+    res = requests.post(
+        f"{BASE_URL}/tickets/{ticket_id}/comment",
+        params={"api_key": API_KEY},
+        json={
+            "subject": "AI Phone Call",
+            "body": comment_body,
+            "hidden": True
+        },
+        timeout=10
+    )
+
+    return res.status_code in [200, 201], res.text
+
+
+def update_ticket_status(ticket_id):
+    # RepairShopr commonly accepts ticket updates via PUT /tickets/{id}
+    res = requests.put(
+        f"{BASE_URL}/tickets/{ticket_id}",
+        params={"api_key": API_KEY},
+        json={
+            "ticket": {
+                "status": TARGET_STATUS
+            }
+        },
+        timeout=10
+    )
+
+    return res.status_code in [200, 201], res.text
+
+
 @app.route("/check-status", methods=["POST"])
 def check_status():
     try:
         data = request.get_json(silent=True) or {}
-        phone = data.get("phone", "")
+
+        phone = clean_phone(data.get("phone", ""))
+        customer_message = data.get("message", "")
 
         if not phone:
             return jsonify({
                 "status": "I need the phone number on the repair ticket before I can check the status."
             })
-
-        # clean phone number
-        phone = "".join(filter(str.isdigit, phone))
 
         if len(phone) < 7:
             return jsonify({
@@ -42,7 +108,7 @@ def check_status():
                 "status": "The repair status system is not configured yet. A team member will need to follow up."
             })
 
-        # Search customer
+        # 1. Find customer
         customer_res = requests.get(
             f"{BASE_URL}/customers",
             params={"api_key": API_KEY, "query": phone},
@@ -63,7 +129,7 @@ def check_status():
 
         customer_id = customers[0].get("id")
 
-        # Search tickets for customer
+        # 2. Find tickets
         ticket_res = requests.get(
             f"{BASE_URL}/tickets",
             params={"api_key": API_KEY, "customer_id": customer_id},
@@ -82,28 +148,34 @@ def check_status():
                 "status": "I found the customer, but I do not see an active repair ticket. A team member can confirm this for you."
             })
 
+        # Most recent ticket returned first
         ticket = tickets[0]
+        ticket_id = ticket.get("id")
+        raw_status = ticket.get("status", "in progress")
+        subject = ticket.get("subject", "your device")
 
-        raw_status = ticket.get("status", "").lower()
+        safe_status = customer_friendly_status(raw_status)
 
-if "resolved" in raw_status or "complete" in raw_status:
-    safe_status = "ready for pickup"
+        # 3. Add internal comment
+        comment_ok, comment_response = add_ticket_comment(ticket_id, phone, customer_message)
 
-elif "in progress" in raw_status or "working" in raw_status:
-    safe_status = "currently being worked on"
+        # 4. Change ticket status to CUSTOMER REPLY
+        status_ok, status_response = update_ticket_status(ticket_id)
 
-elif "waiting" in raw_status or "parts" in raw_status:
-    safe_status = "waiting on parts"
+        if not comment_ok:
+            print("Comment failed:", comment_response)
 
-elif "diagnostic" in raw_status:
-    safe_status = "currently being diagnosed"
+        if not status_ok:
+            print("Status update failed:", status_response)
 
-else:
-    safe_status = "in progress"
-        ticket_subject = ticket.get("subject", "your device")
+        # 5. Return customer-facing response
+        if status_ok:
+            return jsonify({
+                "status": f"I found the ticket for {subject}. The current status is {safe_status}. I also marked the ticket for technician review, so someone can follow up if more detail is needed."
+            })
 
         return jsonify({
-            "status": f"I found the repair ticket for {ticket_subject}. The current status is {ticket_status}. For more detailed updates, one of our technicians can follow up."
+            "status": f"I found the ticket for {subject}. The current status is {safe_status}. I could not mark it for technician review, but a team member can still follow up."
         })
 
     except Exception as e:
