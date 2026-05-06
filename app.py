@@ -9,7 +9,7 @@ app = Flask(__name__)
 API_KEY = os.getenv("RS_API_KEY")
 BASE_URL = "https://cdbg.repairshopr.com/api/v1"
 
-TARGET_STATUS = "CUSTOMER REPLY"
+TARGET_STATUS = "Customer Reply"
 
 
 @app.route("/", methods=["GET"])
